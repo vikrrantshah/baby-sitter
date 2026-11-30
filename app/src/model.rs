@@ -501,6 +501,8 @@ impl StackMode {
 pub struct ActiveSit {
     pub deadline: u64,
     pub stack: StackMode,
+    /// Started by Babysit stack, so the dashboard shows the stack as one card.
+    pub whole_stack: bool,
 }
 
 impl Serialize for ActiveSit {
@@ -509,15 +511,18 @@ impl Serialize for ActiveSit {
         struct Object {
             deadline: u64,
             stack: StackMode,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            whole_stack: bool,
         }
-        match self.stack {
-            StackMode::BottomUp => self.deadline.serialize(serializer),
-            StackMode::TopDown => Object {
-                deadline: self.deadline,
-                stack: self.stack,
-            }
-            .serialize(serializer),
+        if self.stack == StackMode::BottomUp && !self.whole_stack {
+            return self.deadline.serialize(serializer);
         }
+        Object {
+            deadline: self.deadline,
+            stack: self.stack,
+            whole_stack: self.whole_stack,
+        }
+        .serialize(serializer)
     }
 }
 
@@ -531,14 +536,25 @@ impl<'de> Deserialize<'de> for ActiveSit {
                 deadline: u64,
                 #[serde(default)]
                 stack: StackMode,
+                #[serde(default)]
+                whole_stack: bool,
             },
         }
         Ok(match Raw::deserialize(deserializer)? {
             Raw::Deadline(deadline) => Self {
                 deadline,
                 stack: StackMode::BottomUp,
+                whole_stack: false,
             },
-            Raw::Object { deadline, stack } => Self { deadline, stack },
+            Raw::Object {
+                deadline,
+                stack,
+                whole_stack,
+            } => Self {
+                deadline,
+                stack,
+                whole_stack,
+            },
         })
     }
 }
@@ -798,17 +814,23 @@ pub fn stack_groups(
         let mut sits = members.iter().filter_map(|row| active.get(&row.pr));
         if let Some(first) = sits.next() {
             let mode = first.stack;
-            let (watched, deadline) = sits.fold((1, first.deadline), |(count, deadline), sit| {
-                (count + 1, deadline.max(sit.deadline))
-            });
+            let (watched, deadline, whole_stack) = sits.fold(
+                (1, first.deadline, first.whole_stack),
+                |(count, deadline, whole), sit| {
+                    (
+                        count + 1,
+                        deadline.max(sit.deadline),
+                        whole || sit.whole_stack,
+                    )
+                },
+            );
             let sat_merged = |row: &Cow<'_, PrRow>| {
                 matches!(
                     states.get(&row.pr),
                     Some(SitState::Finished(Outcome::Merged))
                 )
             };
-            let babysat = watched + members.iter().filter(|row| sat_merged(row)).count();
-            if members.len() >= 2 && (babysat >= 2 || mode == StackMode::TopDown) {
+            if members.len() >= 2 && (whole_stack || mode == StackMode::TopDown) {
                 let is_merged =
                     |row: &Cow<'_, PrRow>| row.state == PrState::Merged || sat_merged(row);
                 let merged = members.iter().filter(|row| is_merged(row)).count();
@@ -1134,6 +1156,7 @@ mod tests {
                     ActiveSit {
                         deadline: 10,
                         stack: StackMode::BottomUp,
+                        whole_stack: true,
                     },
                 )
             })
@@ -1172,6 +1195,7 @@ mod tests {
             ActiveSit {
                 deadline: 10,
                 stack: StackMode::BottomUp,
+                whole_stack: false,
             },
         )]);
         let history = BTreeMap::from([(
@@ -1207,6 +1231,7 @@ mod tests {
             ActiveSit {
                 deadline: 10,
                 stack: StackMode::BottomUp,
+                whole_stack: false,
             },
         )]);
         let history = BTreeMap::from([(
@@ -1256,6 +1281,7 @@ mod tests {
                 ActiveSit {
                     deadline: [20, 50, 30][index],
                     stack: StackMode::BottomUp,
+                    whole_stack: true,
                 },
             );
         }
@@ -1266,12 +1292,20 @@ mod tests {
         assert_eq!(groups[0].deadline, 50);
         assert_eq!(groups[0].mode, StackMode::BottomUp);
         assert_eq!(groups[0].next, rows[0].pr);
+        for sit in active.values_mut() {
+            sit.whole_stack = false;
+        }
+        assert!(
+            stack_groups(&ordered, &parents, &active, &BTreeMap::new()).is_empty(),
+            "PRs started one by one with Play are not a stack run"
+        );
         active.clear();
         active.insert(
             rows[1].pr.clone(),
             ActiveSit {
                 deadline: 10,
                 stack: StackMode::TopDown,
+                whole_stack: false,
             },
         );
         let groups = stack_groups(&ordered, &parents, &active, &BTreeMap::new());
@@ -1298,6 +1332,7 @@ mod tests {
                     ActiveSit {
                         deadline: 10,
                         stack: StackMode::TopDown,
+                        whole_stack: false,
                     },
                 )
             })
@@ -1544,6 +1579,7 @@ mod tests {
             ActiveSit {
                 deadline: 42,
                 stack: StackMode::TopDown,
+                whole_stack: false,
             },
         );
         assert_eq!(
@@ -1560,13 +1596,25 @@ mod tests {
             sit,
             ActiveSit {
                 deadline: 123,
-                stack: StackMode::BottomUp
+                stack: StackMode::BottomUp,
+                whole_stack: false,
             }
         );
         assert_eq!(serde_json::to_string(&sit).unwrap(), "123");
         assert!(
             serde_json::from_str::<ActiveSit>(r#"{"deadline":123,"stack":"sideways"}"#).is_err()
         );
+        let run = ActiveSit {
+            deadline: 9,
+            stack: StackMode::BottomUp,
+            whole_stack: true,
+        };
+        let json = serde_json::to_string(&run).unwrap();
+        assert_eq!(
+            json,
+            r#"{"deadline":9,"stack":"bottom-up","whole_stack":true}"#
+        );
+        assert_eq!(serde_json::from_str::<ActiveSit>(&json).unwrap(), run);
     }
 
     #[test]
@@ -2303,6 +2351,7 @@ mod tests {
             ActiveSit {
                 deadline: 1_700_000_000,
                 stack: StackMode::BottomUp,
+                whole_stack: false,
             },
         );
         config.history.insert(

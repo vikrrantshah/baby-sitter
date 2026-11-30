@@ -1428,7 +1428,14 @@ impl AppView {
         );
         self.handles.insert(pr, handle);
     }
-    fn start(&mut self, pr: PrRef, mode: StackMode, window: &mut Window, cx: &mut Context<Self>) {
+    fn start(
+        &mut self,
+        pr: PrRef,
+        mode: StackMode,
+        whole_stack: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.removal_tasks.contains_key(&pr)
             || self.states.get(&pr).is_some_and(SitState::is_active)
         {
@@ -1453,6 +1460,7 @@ impl AppView {
         let sit = ActiveSit {
             deadline,
             stack: mode,
+            whole_stack,
         };
         self.config.active.insert(pr.clone(), sit);
         let previous_links = self.config.stack_links.clone();
@@ -1523,7 +1531,7 @@ impl AppView {
             {
                 continue;
             }
-            self.start(pr.clone(), mode, window, cx);
+            self.start(pr.clone(), mode, true, window, cx);
             if self.states.get(&pr).is_some_and(SitState::is_active) {
                 count += 1;
             }
@@ -2735,7 +2743,7 @@ impl AppView {
                         .unwrap_or_default(),
                         _ => StackMode::BottomUp,
                     };
-                    this.start(pr.clone(), mode, window, cx)
+                    this.start(pr.clone(), mode, false, window, cx)
                 })),
             )
         };

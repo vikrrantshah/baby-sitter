@@ -232,6 +232,7 @@ mod tests {
             ActiveSit {
                 deadline: 1_700_000_000,
                 stack: StackMode::BottomUp,
+                whole_stack: false,
             },
         );
         save(&dir, &config).unwrap();
@@ -258,14 +259,16 @@ mod tests {
             config.active[&bottom],
             ActiveSit {
                 deadline: 123,
-                stack: StackMode::BottomUp
+                stack: StackMode::BottomUp,
+                whole_stack: false,
             }
         );
         assert_eq!(
             config.active[&top],
             ActiveSit {
                 deadline: 456,
-                stack: StackMode::TopDown
+                stack: StackMode::TopDown,
+                whole_stack: false,
             }
         );
         save(&dir, &config).unwrap();
