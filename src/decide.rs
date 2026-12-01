@@ -145,6 +145,20 @@ pub enum Action {
         head: Head,
     },
 }
+impl Action {
+    /// Pushes to or edits the PR branch, which GitHub refuses while the PR is in a merge queue.
+    fn changes_branch(&self) -> bool {
+        matches!(
+            self,
+            Self::HandleComments { .. }
+                | Self::FixCi { .. }
+                | Self::ResolveConflicts { .. }
+                | Self::RetargetBase { .. }
+                | Self::UpdateBranch
+                | Self::PushLocal { .. }
+        )
+    }
+}
 impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -233,6 +247,17 @@ struct Rule {
     name: &'static str,
     stage: Stage,
     eval: fn(&Facts<'_>) -> Option<Verdict>,
+}
+impl Rule {
+    /// A queued PR's branch is frozen, so a rule that would change it yields to `in-queue`.
+    fn verdict(&self, f: &Facts<'_>) -> Option<Verdict> {
+        let verdict = (self.eval)(f)?;
+        let frozen = matches!(f.snap.queue, QueueStatus::Queued { .. });
+        match &verdict {
+            Verdict::Act(action) if frozen && action.changes_branch() => None,
+            _ => Some(verdict),
+        }
+    }
 }
 const RULES: &[Rule] = &[
     Rule {
@@ -447,7 +472,7 @@ pub fn gates(f: &Facts<'_>) -> Gates {
 
     let mut states = [GateState::Pending; 4];
     for rule in RULES.iter().filter(|r| r.stage == Stage::Precondition) {
-        if let Some(verdict) = (rule.eval)(f) {
+        if let Some(verdict) = rule.verdict(f) {
             states[Gate::Branch as usize] = GateState::from_verdict(verdict);
             return Gates(states);
         }
@@ -460,7 +485,7 @@ pub fn gates(f: &Facts<'_>) -> Gates {
         } else {
             let mut state = GateState::Met;
             for rule in RULES.iter().filter(|r| r.stage == Stage::Phase(phase)) {
-                if let Some(verdict) = (rule.eval)(f) {
+                if let Some(verdict) = rule.verdict(f) {
                     let retarget = matches!(&verdict, Verdict::Act(Action::RetargetBase { .. }));
                     state = state.max(GateState::from_verdict(verdict));
                     if state == GateState::Blocked || retarget || (phase == Gate::Merge && held) {
@@ -485,7 +510,7 @@ pub fn decide(f: &Facts<'_>) -> Decision {
     RULES
         .iter()
         .find_map(|r| {
-            (r.eval)(f).map(|verdict| Decision {
+            r.verdict(f).map(|verdict| Decision {
                 rule: r.name,
                 verdict,
             })
@@ -511,7 +536,7 @@ pub fn explain(f: &Facts<'_>) -> String {
     let mut out = String::new();
     let mut fired = false;
     for r in RULES {
-        let v = (r.eval)(f);
+        let v = r.verdict(f);
         let first = v.is_some() && !fired;
         fired |= v.is_some();
         out.push_str(&format!(
@@ -1556,7 +1581,7 @@ mod tests {
         assert!(local_behind(&facts).is_none());
     }
     #[test]
-    fn queue_handles_feedback_before_waiting() {
+    fn queue_freezes_the_branch_until_the_pr_leaves_the_queue() {
         let mut w = World::new();
         w.snap.route = MergeRoute::Queue {
             method: MergeMethod::Squash,
@@ -1568,15 +1593,19 @@ mod tests {
         w.snap.merge_state = MergeState::Behind;
         w.snap.threads.push(thread(vec![bot(3)]));
         let decision = w.decision();
-        assert_eq!(decision.rule, "unhandled-items");
-        assert!(matches!(
+        assert_eq!(
+            decision.rule, "in-queue",
+            "GitHub refuses pushes to a queued branch"
+        );
+        assert_eq!(
             decision.verdict,
+            Verdict::Wait("In the merge queue at position 2, awaiting checks".into())
+        );
+        w.snap.queue = QueueStatus::NotQueued;
+        assert!(matches!(
+            w.decision().verdict,
             Verdict::Act(Action::HandleComments { .. })
         ));
-        assert_eq!(
-            w.gates().to_string(),
-            "reviews=waiting checks=pending branch=pending merge=pending"
-        );
     }
     #[test]
     fn queue_removal_stops_only_at_the_removed_head() {
@@ -2363,7 +2392,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_pr_runs_check_work_before_waiting_in_merge() {
+    fn queued_pr_waits_for_checks_and_leaves_ci_fixes_until_it_is_dequeued() {
         let mut w = World::new();
         w.snap.route = MergeRoute::Queue {
             method: MergeMethod::Squash,
@@ -2392,6 +2421,8 @@ mod tests {
             cancelled: vec![],
             pending: vec![],
         };
+        assert_eq!(w.decision().rule, "in-queue");
+        w.snap.queue = QueueStatus::NotQueued;
         assert_eq!(w.decision().rule, "fix-ci");
         assert_eq!(
             w.gates().to_string(),

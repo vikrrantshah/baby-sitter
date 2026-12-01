@@ -12,7 +12,7 @@ If a snapshot request to GitHub fails, the pass waits and tries again. The run s
 
 The phases are Comments, Branch, Checks, and Merge. A phase starts only when every earlier phase is complete. Every pass checks the phases again from the top, so the run always works on the earliest phase that needs work.
 
-When an earlier phase stops being complete, every later phase goes back to pending and the run returns to the earlier phase. A new review comment while the PR waits in a merge queue sends the run back to Comments. A base branch that moves while CI runs sends it back to Branch. The `--gates` line and the four icons in the app show this state. Done phases are green, the current phase is amber or red, and later phases are grey.
+When an earlier phase stops being complete, every later phase goes back to pending and the run returns to the earlier phase. A base branch that moves while CI runs sends it back to Branch. A queued PR is the exception: its branch cannot change, so the run waits in the queue. The `--gates` line and the four icons in the app show this state. Done phases are green, the current phase is amber or red, and later phases are grey.
 
 ```mermaid
 flowchart TD
@@ -145,7 +145,7 @@ The binary merges only when all of these are true:
 
 The merge passes `--match-head-commit` with the snapshot's SHA. If someone pushes in between, GitHub rejects the merge and the next pass starts over.
 
-With a merge queue, the binary enqueues the snapshot's head SHA and the queue's merge method applies. While the PR is queued, the run keeps checking the earlier phases. Handling a new review comment pushes a commit, which removes the PR from the queue. The binary enqueues the new head once the earlier phases are green again. If the queue removes the current head without merging it, the run stops with the queue's reason.
+With a merge queue, the binary enqueues the snapshot's head SHA and the queue's merge method applies. GitHub refuses any push to a queued PR's branch, so while the PR is queued the binary only takes steps that leave the branch alone: it resolves threads whose fix already landed and reruns cancelled checks. A new review comment, a failing check, or a conflict waits until the queue merges the PR or removes it. If the queue removes the current head without merging it, the run stops with the queue's reason.
 
 ## A crashed run restarts where it left off
 

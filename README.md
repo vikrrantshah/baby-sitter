@@ -97,7 +97,7 @@ Each pass reads the PR from GitHub and works on the first of four phases that is
 3. **Checks.** The binary waits for CI. It reruns cancelled runs and has the agent fix the code behind real failures.
 4. **Merge.** The binary waits for approvals, then merges or enqueues the exact commit it checked.
 
-A phase starts only when every earlier phase is done. If an earlier phase slips, for example a new review comment arrives while the PR sits in the merge queue, the run goes back to it. The binary keeps no state file, so a crashed run restarts where it left off.
+A phase starts only when every earlier phase is done. If an earlier phase slips, for example a new review comment arrives while CI runs, the run goes back to it. A PR in a merge queue is the exception: GitHub refuses pushes to its branch, so the run waits until the queue merges or removes it. The binary keeps no state file, so a crashed run restarts where it left off.
 
 [How baby-sitter works](docs/how-it-works.md) lists every rule, the reply markers, the conflict procedure, and the crash recovery table. [`design.html`](design.html) draws the flow.
 
