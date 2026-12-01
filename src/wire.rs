@@ -6,7 +6,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub const SNAPSHOT_QUERY: &str = r#"query($owner:String!,$repo:String!,$n:Int!,$base:String!,$head:String!){
+/// The fields read from each check context, shared by the snapshot and its follow-up pages.
+macro_rules! context_nodes {
+    () => {
+        "nodes{__typename ... on CheckRun{name conclusion status databaseId detailsUrl checkSuite{databaseId app{slug} workflowRun{databaseId workflow{name}}}} ... on StatusContext{context state targetUrl}}"
+    };
+}
+pub const SNAPSHOT_QUERY: &str = concat!(
+    r#"query($owner:String!,$repo:String!,$n:Int!,$base:String!,$head:String!){
  viewer{login} repository(owner:$owner,name:$repo){
  nameWithOwner defaultBranchRef{name}
  mergeQueue(branch:$base){configuration{mergeMethod}}
@@ -20,11 +27,48 @@ pub const SNAPSHOT_QUERY: &str = r#"query($owner:String!,$repo:String!,$n:Int!,$
  baseChanges:timelineItems(itemTypes:[BASE_REF_CHANGED_EVENT],last:1){nodes{... on BaseRefChangedEvent{createdAt}}}
  timelineItems(itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT],last:1){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{oid}}}}
  reviewRequests(first:100){pageInfo{hasNextPage} nodes{requestedReviewer{__typename ... on User{login} ... on Bot{login} ... on Team{slug}}}}
- commits(last:1){nodes{commit{oid committedDate checkSuites(first:100){pageInfo{hasNextPage} nodes{status app{slug}}} statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name conclusion status databaseId detailsUrl checkSuite{databaseId app{slug} workflowRun{databaseId workflow{name}}}} ... on StatusContext{context state targetUrl}}}}}}}
+ commits(last:1){nodes{commit{oid committedDate checkSuites(first:100){pageInfo{hasNextPage} nodes{status app{slug}}} statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage endCursor} "#,
+    context_nodes!(),
+    r#"}}}}}
  recent: commits(last:20){nodes{commit{oid message}}}
  reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated path line comments(last:100){pageInfo{hasPreviousPage} nodes{databaseId author{__typename login} body url}}}}
  reviews(last:100){pageInfo{hasPreviousPage} nodes{author{__typename login} state}}
- }}}"#;
+ }}}"#
+);
+/// The next 100 check contexts of one commit, after `$after`.
+pub const CONTEXTS_PAGE_QUERY: &str = concat!(
+    "query($owner:String!,$repo:String!,$oid:GitObjectID!,$after:String!){repository(owner:$owner,name:$repo){object(oid:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} ",
+    context_nodes!(),
+    "}}}}}}"
+);
+/// The head commit and cursor where the snapshot's check list continues, if it does.
+pub fn contexts_continuation(response: &Value) -> Option<(String, String)> {
+    let commit = &response["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"];
+    let page = &commit["statusCheckRollup"]["contexts"]["pageInfo"];
+    if page["hasNextPage"] != true {
+        return None;
+    }
+    Some((
+        commit["oid"].as_str()?.to_owned(),
+        page["endCursor"].as_str()?.to_owned(),
+    ))
+}
+/// Adds one follow-up page to the snapshot's check list and carries its page info forward.
+pub fn append_contexts_page(response: &mut Value, page: &Value) -> anyhow::Result<()> {
+    let more = &page["data"]["repository"]["object"]["statusCheckRollup"]["contexts"];
+    let added = more["nodes"]
+        .as_array()
+        .context("missing contexts page nodes")?
+        .clone();
+    let contexts = &mut response["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]
+        ["statusCheckRollup"]["contexts"];
+    contexts["nodes"]
+        .as_array_mut()
+        .context("missing contexts nodes")?
+        .extend(added);
+    contexts["pageInfo"] = more["pageInfo"].clone();
+    Ok(())
+}
 fn string<'a>(v: &'a Value, key: &str) -> anyhow::Result<&'a str> {
     v[key]
         .as_str()
@@ -1498,6 +1542,33 @@ mod tests {
                 .unwrap()
                 .ci,
             Ci::NoChecks
+        );
+    }
+    #[test]
+    fn follow_up_contexts_page_completes_a_truncated_check_list() {
+        let mut v = fixture();
+        let contexts = &mut v["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]
+            ["statusCheckRollup"]["contexts"];
+        contexts["pageInfo"] = serde_json::json!({"hasNextPage":true,"endCursor":"c1"});
+        let oid = v["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["oid"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(super::contexts_continuation(&v), Some((oid, "c1".into())));
+        let page = serde_json::json!({"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{
+            "pageInfo":{"hasNextPage":false,"endCursor":"c2"},
+            "nodes":[{"__typename":"StatusContext","context":"check 101","state":"FAILURE","targetUrl":null}]
+        }}}}}});
+        super::append_contexts_page(&mut v, &page).unwrap();
+        assert_eq!(super::contexts_continuation(&v), None);
+        let Ci::Rollup { failing, .. } =
+            parse_snapshot(&serde_json::to_vec(&v).unwrap()).unwrap().ci
+        else {
+            panic!("expected a rollup");
+        };
+        assert!(
+            failing.iter().any(|check| check.name == "check 101"),
+            "a check from the second page counts: {failing:?}"
         );
     }
     #[test]

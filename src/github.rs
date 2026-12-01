@@ -79,9 +79,30 @@ impl Gh {
             None,
             self.deadline,
         )?;
-        let response: serde_json::Value = serde_json::from_str(&out)?;
+        let mut response: serde_json::Value = serde_json::from_str(&out)?;
         check_snapshot_refs(&response, base, head)?;
-        wire::parse_snapshot(out.as_bytes(), SystemTime::now())
+        while let Some((oid, after)) = wire::contexts_continuation(&response) {
+            let page = proc::run(
+                Command::new("gh").args([
+                    "api",
+                    "graphql",
+                    "-f",
+                    &format!("owner={}", self.pr.owner),
+                    "-f",
+                    &format!("repo={}", self.pr.repo),
+                    "-f",
+                    &format!("oid={oid}"),
+                    "-f",
+                    &format!("after={after}"),
+                    "-f",
+                    &format!("query={}", wire::CONTEXTS_PAGE_QUERY),
+                ]),
+                None,
+                self.deadline,
+            )?;
+            wire::append_contexts_page(&mut response, &serde_json::from_str(&page)?)?;
+        }
+        wire::parse_snapshot(&serde_json::to_vec(&response)?, SystemTime::now())
     }
     pub fn failed_job_log(&self, job_id: u64) -> anyhow::Result<String> {
         let path = format!("repos/{}/actions/jobs/{job_id}/logs", self.repo());
