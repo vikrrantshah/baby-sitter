@@ -349,6 +349,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let moved = sitter::move_out_of_spotlight(&data, &env)
+            .err()
+            .map(|e| format!("Could not move app data out of Spotlight: {e:#}"));
         sitter::sweep_trash(&data);
         let before = config.active.len();
         config
@@ -361,6 +364,7 @@ impl AppView {
         } else {
             None
         };
+        let error = error.or(moved);
         let error = store::write_prompts(&data, &config.prompts)
             .err()
             .map(|e| format!("Could not write prompts: {e:#}"))

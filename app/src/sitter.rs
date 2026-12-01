@@ -45,8 +45,14 @@ pub struct SitEvent {
     pub state: SitState,
 }
 
+// Spotlight skips folders whose names end in `.noindex`. Checkouts with `node_modules`
+// otherwise keep `mdworker` indexing for minutes after every new worktree.
+const REPOS: &str = "repos.noindex";
+const WORKTREES: &str = "worktrees.noindex";
+const TRASH: &str = "trash.noindex";
+
 pub fn worktree_path(data: &Path, pr: &PrRef) -> PathBuf {
-    data.join("worktrees")
+    data.join(WORKTREES)
         .join(&pr.repo.owner)
         .join(&pr.repo.name)
         .join(format!("pr-{}", pr.number))
@@ -60,7 +66,7 @@ fn setup_marker(data: &Path, pr: &PrRef) -> PathBuf {
         .join(format!("pr-{}", pr.number))
 }
 fn clone_path(data: &Path, repo: &RepoName) -> PathBuf {
-    data.join("repos").join(&repo.owner).join(&repo.name)
+    data.join(REPOS).join(&repo.owner).join(&repo.name)
 }
 
 fn repo_lock(locks: &RepoLocks, repo: &RepoName) -> Arc<Mutex<()>> {
@@ -85,6 +91,85 @@ fn parse_worktree_path(root: &Path, path: &Path) -> Option<PrRef> {
     (dir == format!("pr-{}", pr.number)).then_some(pr)
 }
 
+fn directories(path: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .file_type()
+                .ok()
+                .filter(|kind| kind.is_dir())
+                .map(|_| entry.path())
+        })
+}
+
+/// Moves the data folders from their pre-`.noindex` names, then repairs every worktree whose
+/// git links broke. Repair needs come from the links on disk, so a run that stopped between a
+/// move and its repair is finished by the next one.
+pub fn move_out_of_spotlight(data: &Path, env: &ChildEnv) -> Result<()> {
+    for (old, new) in [("repos", REPOS), ("worktrees", WORKTREES), ("trash", TRASH)] {
+        let (old, new) = (data.join(old), data.join(new));
+        if old.exists() && !new.exists() {
+            std::fs::rename(&old, &new)
+                .with_context(|| format!("move {} to {}", old.display(), new.display()))?;
+        }
+    }
+    for owner in directories(&data.join(REPOS)) {
+        for clone in directories(&owner) {
+            let (Some(owner), Some(name)) = (owner.file_name(), clone.file_name()) else {
+                continue;
+            };
+            let broken: Vec<PathBuf> = directories(&data.join(WORKTREES).join(owner).join(name))
+                .filter(|worktree| link_broken(&clone, worktree))
+                .collect();
+            if broken.is_empty() {
+                continue;
+            }
+            let mut args = vec!["worktree".as_ref(), "repair".as_ref()];
+            args.extend(broken.iter().map(|worktree| worktree.as_os_str()));
+            let repair = git_output(env, &clone, &args)?;
+            if !repair.status.success() {
+                bail!(
+                    "repair worktrees of {}: {}",
+                    clone.display(),
+                    String::from_utf8_lossy(&repair.stderr).trim()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a worktree and its clone no longer point at each other, in a way
+/// `git worktree repair` can fix because the clone still holds the worktree's admin folder.
+fn link_broken(clone: &Path, worktree: &Path) -> bool {
+    let target = |file: PathBuf| {
+        let text = std::fs::read_to_string(&file).ok()?;
+        let text = text.trim();
+        Some(
+            file.parent()?
+                .join(text.strip_prefix("gitdir: ").unwrap_or(text)),
+        )
+    };
+    let same = |path: Option<PathBuf>, expected: &Path| {
+        path.and_then(|path| path.canonicalize().ok()) == expected.canonicalize().ok()
+    };
+    let dot_git = worktree.join(".git");
+    let Some(admin) = target(dot_git.clone()) else {
+        return false;
+    };
+    let Some(expected) = admin
+        .file_name()
+        .map(|id| clone.join(".git").join("worktrees").join(id))
+        .filter(|expected| expected.is_dir())
+    else {
+        return false;
+    };
+    !same(Some(admin), &expected) || !same(target(expected.join("gitdir")), &dot_git)
+}
+
 fn git_output(
     env: &ChildEnv,
     clone: &Path,
@@ -101,7 +186,7 @@ fn git_output(
 }
 
 pub fn sweep_trash(data: &Path) {
-    let trash = data.join("trash");
+    let trash = data.join(TRASH);
     thread::spawn(move || {
         if let Ok(entries) = std::fs::read_dir(trash) {
             for entry in entries.flatten() {
@@ -131,7 +216,7 @@ pub fn remove_worktree(env: &ChildEnv, data: &Path, locks: &RepoLocks, pr: &PrRe
         }
         let worktree = worktree_path(data, pr);
         let remove = if worktree.exists() {
-            let trash = data.join("trash");
+            let trash = data.join(TRASH);
             let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
             let destination = trash.join(format!(
                 "{}-{}-pr-{}-{nanos}",
@@ -244,20 +329,7 @@ pub fn sweep_merged(
     locks: &RepoLocks,
     keep: &BTreeSet<PrRef>,
 ) -> Vec<PrRef> {
-    fn directories(path: &Path) -> impl Iterator<Item = PathBuf> {
-        std::fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                entry
-                    .file_type()
-                    .ok()
-                    .filter(|kind| kind.is_dir())
-                    .map(|_| entry.path())
-            })
-    }
-    let root = data.join("worktrees");
+    let root = data.join(WORKTREES);
     let mut removed = Vec::new();
     for owner in directories(&root) {
         for repo in directories(&owner) {
@@ -1030,6 +1102,129 @@ mod tests {
         fs::remove_dir_all(&clone).unwrap();
         remove_worktree(&ChildEnv::new(), &data, &locks, &pr).unwrap();
         fs::remove_dir_all(data).unwrap();
+    }
+
+    fn git_stdout(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// Builds the pre-`.noindex` layout: a clone of a bare origin at `repos/o/r`, its worktree
+    /// at `worktrees/o/r/pr-1`, and a file in `trash`.
+    fn old_layout(name: &str) -> PathBuf {
+        let data = crate::test_support::unique_test_dir(name);
+        let origin = data.join("origin.git");
+        let old_clone = data.join("repos/o/r");
+        let old_tree = data.join("worktrees/o/r/pr-1");
+        fs::create_dir_all(old_clone.parent().unwrap()).unwrap();
+        fs::create_dir_all(old_tree.parent().unwrap()).unwrap();
+        run_git(&["init", "--bare", origin.to_str().unwrap()]);
+        run_git(&[
+            "clone",
+            origin.to_str().unwrap(),
+            old_clone.to_str().unwrap(),
+        ]);
+        run_git(&[
+            "-C",
+            old_clone.to_str().unwrap(),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ]);
+        run_git(&[
+            "-C",
+            old_clone.to_str().unwrap(),
+            "worktree",
+            "add",
+            "-b",
+            "baby-sitter/pr-1",
+            old_tree.to_str().unwrap(),
+            "HEAD",
+        ]);
+        fs::create_dir_all(data.join("trash")).unwrap();
+        fs::write(data.join("trash/leftover"), "scratch").unwrap();
+        data
+    }
+
+    fn assert_linked(data: &Path) {
+        let clone = data.join("repos.noindex/o/r");
+        let tree = data.join("worktrees.noindex/o/r/pr-1");
+        let git_dir = tree.join(git_stdout(&tree, &["rev-parse", "--git-dir"]));
+        assert!(
+            git_dir
+                .canonicalize()
+                .unwrap()
+                .starts_with(data.join("repos.noindex").canonicalize().unwrap()),
+            "{}",
+            git_dir.display()
+        );
+        let tree = tree.canonicalize().unwrap();
+        let list = git_stdout(&clone, &["worktree", "list", "--porcelain"]);
+        assert!(
+            list.lines()
+                .filter_map(|line| line.strip_prefix("worktree "))
+                .any(|path| Path::new(path).canonicalize().ok().as_ref() == Some(&tree)),
+            "{list}"
+        );
+    }
+
+    #[test]
+    fn moves_old_layout_out_of_spotlight_and_keeps_worktrees_linked() {
+        let data = old_layout("app-noindex");
+        let snapshot = || {
+            let mut entries: Vec<_> = fs::read_dir(&data)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            entries.sort();
+            (
+                entries,
+                fs::read_to_string(data.join("worktrees.noindex/o/r/pr-1/.git")).unwrap(),
+                git_stdout(
+                    &data.join("repos.noindex/o/r"),
+                    &["worktree", "list", "--porcelain"],
+                ),
+                fs::read_dir(data.join("trash.noindex")).unwrap().count(),
+            )
+        };
+
+        move_out_of_spotlight(&data, &ChildEnv::new()).unwrap();
+        for old in ["repos", "worktrees", "trash"] {
+            assert!(!data.join(old).exists(), "{old} still exists");
+        }
+        assert!(data.join("trash.noindex/leftover").is_file());
+        assert_linked(&data);
+
+        let first = snapshot();
+        move_out_of_spotlight(&data, &ChildEnv::new()).unwrap();
+        assert_eq!(snapshot(), first);
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn repairs_worktrees_moved_by_a_run_that_stopped_before_repair() {
+        let data = old_layout("app-noindex-interrupted");
+        for name in ["repos", "worktrees"] {
+            fs::rename(data.join(name), data.join(format!("{name}.noindex"))).unwrap();
+        }
+        move_out_of_spotlight(&data, &ChildEnv::new()).unwrap();
+        assert_linked(&data);
+        fs::remove_dir_all(&data).unwrap();
     }
 
     fn setup_runner(
