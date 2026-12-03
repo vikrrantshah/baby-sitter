@@ -2848,7 +2848,7 @@ impl AppView {
                     .text_size(px(12.))
                     .line_height(relative(1.4))
                     .text_color(muted())
-                    .child("Checks GitHub on launch and every 6 hours. Installs when no babysit is in the middle of a change, then restarts."),
+                    .child("Installs new versions in the background, then restarts once no babysit is in the middle of a change."),
             )
     }
 
