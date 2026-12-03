@@ -18,6 +18,17 @@ There are two ways to run it:
 
 ## Install
 
+Install the app and the `baby-sitter` command with Homebrew:
+
+```sh
+brew trust --tap vikrrantshah/tap
+brew install --cask vikrrantshah/tap/baby-sitter
+```
+
+Or download the DMG from the [latest release](https://github.com/vikrrantshah/baby-sitter/releases/latest) and drag **Baby Sitter** to **Applications**. Either way, the app is not signed with an Apple Developer ID, so macOS blocks its first launch until you allow it in **System Settings > Privacy & Security**.
+
+### Build from source
+
 Install the command-line tool:
 
 ```sh
@@ -41,6 +52,8 @@ app/bundle.sh --dist
 ```
 
 Copy `dist/Baby-Sitter-<version>-<commit>.dmg` to the other Mac, open it, and drag **Baby Sitter** to **Applications**. The app is signed ad hoc, not with an Apple Developer ID, so macOS blocks the first launch of a copy that came over AirDrop, a browser, or chat. Open it anyway from **System Settings > Privacy & Security**, or run `xattr -dr com.apple.quarantine "/Applications/Baby Sitter.app"`. Each Mac needs its own `gh` login and coding agent; **Status** lists what is missing.
+
+To publish a release, set the same version in `Cargo.toml`, `app/Cargo.toml`, and `app/macos/Info.plist`, push to `main`, and run `app/release.sh`. It builds the DMG, creates the GitHub release, and updates the Homebrew cask.
 
 ## Babysit pull requests with the app
 
