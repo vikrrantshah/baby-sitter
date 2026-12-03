@@ -33,6 +33,15 @@ open "target/release/Baby Sitter.app"
 
 The bundle contains both binaries. For development, `cargo build --workspace && target/debug/baby-sitter-app` runs the app without a bundle.
 
+To install on other Macs, build a disk image that runs on both Apple Silicon and Intel:
+
+```sh
+rustup target add x86_64-apple-darwin  # once
+app/bundle.sh --dist
+```
+
+Copy `dist/Baby-Sitter-<version>-<commit>.dmg` to the other Mac, open it, and drag **Baby Sitter** to **Applications**. The app is signed ad hoc, not with an Apple Developer ID, so macOS blocks the first launch of a copy that came over AirDrop, a browser, or chat. Open it anyway from **System Settings > Privacy & Security**, or run `xattr -dr com.apple.quarantine "/Applications/Baby Sitter.app"`. Each Mac needs its own `gh` login and coding agent; **Status** lists what is missing.
+
 ## Babysit pull requests with the app
 
 1. Open **Settings** with Cmd+, and select **Status**. Every required check should be green. A red check names the command that fixes it, such as `gh auth login` or `codex login`. While a required check fails, the Pull requests page shows a banner that links to **Status**. Under **Permissions**, allow notifications so you hear when a babysit merges or needs you. Baby Sitter needs no other macOS permission.
