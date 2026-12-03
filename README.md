@@ -145,6 +145,10 @@ A stack started with **Babysit stack bottom up** or **Babysit stack top down** a
 ## Known limits
 
 - CI failures caused by secrets, infrastructure, or flaky tests need a person. The binary pushes any code fix it can, then stops and names the remaining cause.
-- A PR with more than 100 review threads, comments in one thread, reviews, review requests, or checks stops the run. The binary does not act on a partial view.
+- A PR with more than 100 review threads, comments in one thread, reviews, or review requests stops the run. The binary does not act on a partial view. Checks are fetched in full, however many there are.
 - Baby Sitter does not resend a re-review request that a crash lost.
 - Baby Sitter does not support PRs from forks.
+
+## License
+
+[MIT](LICENSE)
