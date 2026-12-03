@@ -27,6 +27,10 @@ brew install --cask vikrrantshah/tap/baby-sitter
 
 Or download the DMG from the [latest release](https://github.com/vikrrantshah/baby-sitter/releases/latest) and drag **Baby Sitter** to **Applications**. Either way, the app is not signed with an Apple Developer ID, so macOS blocks its first launch until you allow it in **System Settings > Privacy & Security**.
 
+### Updates
+
+**Settings > App > Updates** checks GitHub for a newer release, and **Install and restart** installs it. The app menu's **Check for Updates…** does the same. Updates are opt in: turn on **Install updates automatically** to have Baby Sitter check on launch and every 6 hours, then install once no babysit is in the middle of a change. The app downloads the release DMG with `gh`, checks it against the checksum GitHub publishes, replaces its own bundle, and restarts. Running babysits stop for the restart and resume after it. A copy installed with Homebrew updates itself the same way, so `brew upgrade` leaves it alone. Updates never touch a build from source.
+
 ### Build from source
 
 Install the command-line tool:

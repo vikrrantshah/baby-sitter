@@ -209,6 +209,7 @@ pub struct AppSettings {
     pub auto_dismiss_merged: bool,
     #[serde(default, with = "duration_serde")]
     pub clear_merged_after: Duration,
+    pub auto_update: bool,
 }
 
 impl AppSettings {
@@ -1469,6 +1470,21 @@ mod tests {
         );
         let old: Config = serde_json::from_str(r#"{"app":{"auto_dismiss_merged":true}}"#).unwrap();
         assert_eq!(old.app.clear_merged_after, Duration::ZERO);
+    }
+
+    #[test]
+    fn auto_update_round_trips_and_old_configs_leave_it_off() {
+        let settings = AppSettings {
+            auto_update: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AppSettings>(&json).unwrap(),
+            settings
+        );
+        let old: Config = serde_json::from_str(r#"{"app":{"auto_dismiss_merged":true}}"#).unwrap();
+        assert!(!old.app.auto_update);
     }
     use super::*;
     fn row(pr: &str) -> PrRow {

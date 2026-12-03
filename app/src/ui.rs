@@ -11,6 +11,7 @@ use crate::{
     sitter::{self, Registry, RepoLocks, SitEvent, SitHandle},
     store,
     theme::{accent, danger, divider, ink, muted, panel, raised, success, surface, warning},
+    update::{self, Installed, Release, UpdateStatus},
 };
 use gpui_kit::{assets::IconName, component::StyledExt, prelude::FluentBuilder};
 use gpui_kit::{
@@ -30,7 +31,7 @@ use gpui_kit::{
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -297,6 +298,13 @@ pub struct AppView {
     removal_tasks: BTreeMap<PrRef, Task<()>>,
     sweep_task: Option<Task<()>>,
     sweep_pending: bool,
+    /// The running app, or `None` for a development build, which never updates.
+    installed: Option<Installed>,
+    update: UpdateStatus,
+    /// A check or install the user started.
+    update_task: Option<Task<()>>,
+    /// Checks and installs on a timer while automatic updates are on.
+    auto_update: Option<Task<()>>,
 }
 
 impl AppView {
@@ -369,6 +377,10 @@ impl AppView {
             .err()
             .map(|e| format!("Could not write prompts: {e:#}"))
             .or(error);
+        let (installed, error) = match update::installed().transpose() {
+            Ok(installed) => (installed, error),
+            Err(e) => (None, Some(format!("Could not read the app version: {e:#}"))),
+        };
         let dashboard_filter = cx.new(|cx| {
             SelectState::new(
                 vec![PickerChoice::all("All repositories", IconName::BookMarked)],
@@ -648,6 +660,10 @@ impl AppView {
             removal_tasks: BTreeMap::new(),
             sweep_task: None,
             sweep_pending: false,
+            installed,
+            update: UpdateStatus::Idle,
+            update_task: None,
+            auto_update: None,
         };
         for (pr, past) in &this.config.history {
             this.states
@@ -664,6 +680,7 @@ impl AppView {
         this.update_filter(window, cx);
         this.refresh(window, cx);
         this.load_setup(window, cx);
+        this.sync_auto_update(cx);
         this
     }
     fn save(&mut self) -> bool {
@@ -1612,6 +1629,201 @@ impl AppView {
         }
     }
 
+    /// A running babysit whose latest line is an act verdict is in the middle of a change.
+    fn is_acting(&self, pr: &PrRef) -> bool {
+        matches!(
+            self.states.get(pr),
+            Some(SitState::Running { last_line: Some(line), .. })
+                if model::parse_pass(line).is_some_and(|pass| pass.kind == VerdictKind::Act)
+        )
+    }
+    fn any_acting(&self) -> bool {
+        self.states.keys().any(|pr| self.is_acting(pr))
+    }
+    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.installed.is_none() || self.update.is_busy() {
+            return;
+        }
+        self.update_task = Some(cx.spawn(async move |view, cx| {
+            Self::check_update(&view, cx).await;
+            let _ = view.update(cx, |this, _| this.update_task = None);
+        }));
+    }
+    fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let UpdateStatus::Available(release) = &self.update else {
+            return;
+        };
+        let release = release.clone();
+        if !self.any_acting() {
+            self.start_install(release, cx);
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Restart to update?",
+            Some("A babysit is in the middle of a change and may be left half applied."),
+            &["Restart and update", "Not now"],
+            cx,
+        );
+        cx.spawn(async move |view, cx| {
+            if answer.await.ok() == Some(0) {
+                let _ = view.update(cx, |this, cx| this.start_install(release, cx));
+            }
+        })
+        .detach();
+    }
+    fn start_install(&mut self, release: Release, cx: &mut Context<Self>) {
+        if self.update.is_busy() {
+            return;
+        }
+        self.update_task = Some(cx.spawn(async move |view, cx| {
+            if let Some((bundle, staged)) = Self::stage_update(&view, release, cx).await {
+                let _ = view.update(cx, |this, cx| {
+                    if this.swap_and_relaunch(&bundle, &staged, cx) {
+                        cx.quit();
+                    }
+                });
+            }
+            let _ = view.update(cx, |this, _| this.update_task = None);
+        }));
+    }
+    /// Fetches the latest release and records the result. Returns a release newer than this app.
+    async fn check_update(view: &WeakEntity<Self>, cx: &mut AsyncApp) -> Option<Release> {
+        let (env, current) = view
+            .update(cx, |this, cx| {
+                let current = this.installed.as_ref()?.version;
+                if this.update.is_busy() {
+                    return None;
+                }
+                this.update = UpdateStatus::Checking;
+                cx.notify();
+                Some((this.env.clone(), current))
+            })
+            .ok()??;
+        let result = cx
+            .background_spawn(async move { update::fetch_latest(&env) })
+            .await;
+        view.update(cx, |this, cx| {
+            this.update = match result {
+                Ok(release) if release.version > current => UpdateStatus::Available(release),
+                Ok(_) => UpdateStatus::UpToDate,
+                Err(error) => UpdateStatus::Failed(format!("{error:#}")),
+            };
+            cx.notify();
+            match &this.update {
+                UpdateStatus::Available(release) => Some(release.clone()),
+                _ => None,
+            }
+        })
+        .ok()?
+    }
+    /// Downloads and unpacks `release` beside the app. Returns the app and the staged bundle.
+    async fn stage_update(
+        view: &WeakEntity<Self>,
+        release: Release,
+        cx: &mut AsyncApp,
+    ) -> Option<(PathBuf, PathBuf)> {
+        let (env, bundle) = view
+            .update(cx, |this, cx| {
+                let bundle = this.installed.as_ref()?.bundle.clone();
+                if this.update.is_busy() {
+                    return None;
+                }
+                this.update = UpdateStatus::Installing(release.clone());
+                cx.notify();
+                Some((this.env.clone(), bundle))
+            })
+            .ok()??;
+        let target = bundle.clone();
+        let staged = cx
+            .background_spawn(async move { update::stage(&env, &release, &target) })
+            .await;
+        match staged {
+            Ok(staged) => Some((bundle, staged)),
+            Err(error) => {
+                let _ = view.update(cx, |this, cx| {
+                    this.update = UpdateStatus::Failed(format!("{error:#}"));
+                    cx.notify();
+                });
+                None
+            }
+        }
+    }
+    /// Checks, then stages a newer release and installs it once no babysit is mid-change.
+    async fn auto_update_pass(view: &WeakEntity<Self>, cx: &mut AsyncApp) -> Option<()> {
+        let release = Self::check_update(view, cx).await?;
+        let version = release.version;
+        let (bundle, staged) = Self::stage_update(view, release, cx).await?;
+        while view.read_with(cx, |this, _| this.any_acting()).ok()? {
+            cx.background_executor()
+                .timer(Duration::from_secs(30))
+                .await;
+        }
+        view.update(cx, |this, cx| {
+            if this.swap_and_relaunch(&bundle, &staged, cx) {
+                notifications::post(
+                    &format!("Restarting to install Baby Sitter {version}"),
+                    "Babysits resume after the restart.",
+                );
+                cx.quit();
+            }
+        })
+        .ok()
+    }
+    /// Puts the staged bundle in place and schedules the relaunch. On failure the app keeps
+    /// running on the old bundle and shows the error.
+    fn swap_and_relaunch(&mut self, bundle: &Path, staged: &Path, cx: &mut Context<Self>) -> bool {
+        match update::swap(bundle, staged).and_then(|old| update::relaunch_after_exit(bundle, &old))
+        {
+            Ok(()) => true,
+            Err(error) => {
+                self.update = UpdateStatus::Failed(format!("{error:#}"));
+                cx.notify();
+                false
+            }
+        }
+    }
+    fn set_auto_update(&mut self, checked: bool, cx: &mut Context<Self>) {
+        let previous = self.config.app.auto_update;
+        if previous == checked {
+            return;
+        }
+        self.config.app.auto_update = checked;
+        if self.save() {
+            self.sync_auto_update(cx);
+        } else {
+            self.config.app.auto_update = previous;
+        }
+        cx.notify();
+    }
+    /// Starts or stops the automatic update timer to match the setting. Dropping the timer
+    /// cancels a pass in flight, so its status goes back to what the user can act on.
+    fn sync_auto_update(&mut self, cx: &mut Context<Self>) {
+        self.auto_update = None;
+        if self.update_task.is_none() {
+            match &self.update {
+                UpdateStatus::Checking => self.update = UpdateStatus::Idle,
+                UpdateStatus::Installing(release) => {
+                    self.update = UpdateStatus::Available(release.clone())
+                }
+                _ => {}
+            }
+        }
+        if !self.config.app.auto_update || self.installed.is_none() {
+            return;
+        }
+        self.auto_update = Some(cx.spawn(async move |view, cx| {
+            loop {
+                Self::auto_update_pass(&view, cx).await;
+                if view.upgrade().is_none() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(6 * 60 * 60))
+                    .await;
+            }
+        }));
+    }
     fn set_auto_dismiss_merged(
         &mut self,
         checked: bool,
@@ -1653,12 +1865,7 @@ impl AppView {
         cx.notify();
     }
     fn ask_cancel(&mut self, pr: PrRef, window: &mut Window, cx: &mut Context<Self>) {
-        let acting = matches!(
-            self.states.get(&pr),
-            Some(SitState::Running { last_line: Some(line), .. })
-                if model::parse_pass(line).is_some_and(|pass| pass.kind == VerdictKind::Act)
-        );
-        if !acting {
+        if !self.is_acting(&pr) {
             self.cancel(pr, cx);
             return;
         }
@@ -1682,14 +1889,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let acting = members.iter().any(|pr| {
-            matches!(
-                self.states.get(pr),
-                Some(SitState::Running { last_line: Some(line), .. })
-                    if model::parse_pass(line).is_some_and(|pass| pass.kind == VerdictKind::Act)
-            )
-        });
-        if !acting {
+        if !members.iter().any(|pr| self.is_acting(pr)) {
             for pr in members {
                 self.cancel(pr, cx);
             }
@@ -2550,10 +2750,106 @@ impl AppView {
                                     &self.clear_merged_error,
                                     !self.config.app.auto_dismiss_merged,
                                 )),
-                        ),
+                        )
+                        .child(self.render_updates(cx)),
                 ),
         );
         (header, body)
+    }
+
+    fn render_updates(&self, cx: &mut Context<Self>) -> Div {
+        let section = div().flex().flex_col().gap(px(10.)).child(
+            div()
+                .font_semibold()
+                .text_size(px(16.))
+                .text_color(ink())
+                .child("Updates"),
+        );
+        let Some(installed) = &self.installed else {
+            return section.child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(muted())
+                    .child("Updates are off for development builds"),
+            );
+        };
+        let status = match &self.update {
+            UpdateStatus::Idle => None,
+            UpdateStatus::Checking => Some((muted(), "Checking…".to_owned())),
+            UpdateStatus::UpToDate => Some((muted(), "Up to date".to_owned())),
+            UpdateStatus::Available(release) => {
+                Some((accent(), format!("Version {} available", release.version)))
+            }
+            UpdateStatus::Installing(release) => {
+                Some((muted(), format!("Installing {}…", release.version)))
+            }
+            UpdateStatus::Failed(error) => Some((
+                danger(),
+                error.lines().next().unwrap_or_default().to_owned(),
+            )),
+        };
+        let button = match &self.update {
+            UpdateStatus::Available(_) => Button::new("install-update")
+                .label("Install and restart")
+                .on_click(cx.listener(|this, _, window, cx| this.install_update(window, cx))),
+            _ => Button::new("check-for-updates")
+                .label("Check for updates")
+                .outline()
+                .disabled(self.update.is_busy())
+                .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx))),
+        };
+        let switch = Switch::new("auto-update")
+            .accessibility_label("Install updates automatically")
+            .checked(self.config.app.auto_update)
+            .on_click(cx.listener(|this, checked, _, cx| this.set_auto_update(*checked, cx)));
+        section
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .font_semibold()
+                                    .text_size(px(14.))
+                                    .text_color(ink())
+                                    .child(format!("Version {}", installed.version)),
+                            )
+                            .when_some(status, |d, (color, text)| {
+                                d.child(div().text_size(px(12.)).text_color(color).child(text))
+                            }),
+                    )
+                    .child(button),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_semibold()
+                            .text_size(px(14.))
+                            .text_color(ink())
+                            .child("Install updates automatically"),
+                    )
+                    .child(switch),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(relative(1.4))
+                    .text_color(muted())
+                    .child("Checks GitHub on launch and every 6 hours. Installs when no babysit is in the middle of a change, then restarts."),
+            )
     }
 
     fn render_repo_settings(&self, repo: &RepoName, cx: &mut Context<Self>) -> (Div, Div) {

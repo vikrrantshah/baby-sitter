@@ -8,6 +8,7 @@ mod sitter;
 mod store;
 mod theme;
 mod ui;
+mod update;
 
 use gpui_kit::*;
 use sitter::{Registry, RepoLocks};
@@ -21,6 +22,7 @@ actions!(
     [
         Quit,
         OpenSettings,
+        CheckForUpdates,
         Hide,
         HideOthers,
         ShowAll,
@@ -101,6 +103,7 @@ fn run() -> anyhow::Result<()> {
                     name: "Baby Sitter".into(),
                     items: vec![
                         MenuItem::action("Settings…", OpenSettings),
+                        MenuItem::action("Check for Updates…", CheckForUpdates),
                         MenuItem::separator(),
                         MenuItem::action("Hide Baby Sitter", Hide),
                         MenuItem::action("Hide Others", HideOthers),
@@ -158,6 +161,13 @@ fn run() -> anyhow::Result<()> {
             let settings_view = view.clone();
             cx.on_action(move |_: &OpenSettings, cx| {
                 let _ = settings_view.update(cx, |view, cx| view.open_settings(cx));
+            });
+            let updates_view = view.clone();
+            cx.on_action(move |_: &CheckForUpdates, cx| {
+                let _ = updates_view.update(cx, |view, cx| {
+                    view.open_settings(cx);
+                    view.check_for_updates(cx);
+                });
             });
             // A key action arrives while its window is mid-update, so `window.update` fails
             // until that update ends. `defer` runs the window work after it.

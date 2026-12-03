@@ -161,7 +161,7 @@ impl ChildEnv {
     }
 }
 
-fn output(mut command: Command) -> Result<Vec<u8>> {
+pub(crate) fn output(mut command: Command) -> Result<Vec<u8>> {
     let result = command.output().context("start command")?;
     if !result.status.success() {
         bail!("{}", String::from_utf8_lossy(&result.stderr).trim());
