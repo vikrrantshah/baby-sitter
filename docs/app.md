@@ -6,6 +6,8 @@ This page describes every page and setting in the Baby Sitter app. To install th
 
 The **Pull requests** page lists the open, draft, and recently merged PRs of the repositories you turned on under **Settings > Repositories**. PRs are listed by repository, then by PR number from highest to lowest. The list reloads every minute, so new PRs appear without pressing refresh.
 
+![The Pull requests page with a stack of three PRs babysat bottom up, a watched draft, and two idle PRs.](images/pull-requests.png)
+
 Play on a row starts a babysit. The row then shows the four phases and what Baby Sitter is doing now. A babysit ends when the PR merges, when its timeout passes, or when it needs you, and the row then shows the reason. Dismiss a finished row to delete its worktree.
 
 A PR in a merge queue shows its position, such as `#2 in queue`.
@@ -40,6 +42,8 @@ A stack started from the **More actions** menu appears in one card. The card sho
 
 **Status** checks every tool Baby Sitter needs: `gh` and its sign-in, `git`, and each coding agent in use. Each red check names the command that fixes it. **Status** checks that each agent in use is installed and, except omp, signed in. Under **Permissions**, **Status** shows whether Baby Sitter may post notifications.
 
+![Settings > Status with every required check green and notification access not yet requested.](images/status.png)
+
 ## Settings > Repositories
 
 **Repositories** lists the repositories of the chosen organization. Turn on the repositories you want to babysit. The refresh button next to the organization picker reloads the list from GitHub. The GitHub icon next to a repository's name, in this list and on the repository's settings page, opens the repository on GitHub.
@@ -52,6 +56,8 @@ The gear next to a repository opens its settings:
 ## Settings > App
 
 **Settings > App** holds the defaults for every repository.
+
+![Settings > App scrolled to the Merged PRs and Updates sections, with the defaults above them.](images/settings-app.png)
 
 | Setting | Default | Meaning |
 |---|---|---|

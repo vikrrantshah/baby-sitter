@@ -70,6 +70,8 @@ xattr -dr com.apple.quarantine "/Applications/Baby Sitter.app"
 3. In Baby Sitter, open **Settings** with Cmd+, and select **Status**. Every required check should be green. A red check names the command that fixes it. If `gh` reports that the token lacks the `repo` scope, run `gh auth refresh -s repo`.
 4. Under **Permissions**, allow notifications so you hear when a babysit merges or needs you. Baby Sitter needs no other macOS permission.
 
+![Settings > Status with every required check green: GitHub CLI, GitHub sign-in, Git, Codex CLI, and Codex sign-in. Under Permissions, notifications have not been requested yet.](images/status.png)
+
 While a required check fails, the **Pull requests** page shows a banner that links to **Status**.
 
 The app finds `gh`, `git`, and the coding agents through the `PATH` your shell sets up in a terminal. If **Status** reports a tool as not installed although it runs in your terminal, set its folder on `PATH` in `~/.zprofile` or `~/.zshrc`, then quit and reopen the app.
@@ -77,6 +79,8 @@ The app finds `gh`, `git`, and the coding agents through the `PATH` your shell s
 ## Keep Baby Sitter up to date
 
 **Settings > App > Updates** shows the installed version. **Check for updates** looks for a newer release on GitHub, and **Install and restart** installs it. The app menu's **Check for Updates…** does the same.
+
+![The Updates section of Settings > App: the installed version, a Check for updates button, and the Install updates automatically switch, turned off.](images/updates.png)
 
 To install updates without asking, turn on **Install updates automatically**. Baby Sitter then checks at launch and every 6 hours, and installs a new release once no babysit is in the middle of a change. Updates are off until you turn them on.
 

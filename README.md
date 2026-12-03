@@ -9,6 +9,8 @@ It comes in two forms:
 
 A coding agent you already use writes the code changes and the reply text: Codex by default, or Claude Code, pi, or omp. Baby Sitter does every git and GitHub write itself and checks the agent's edits before it commits them.
 
+![The Pull requests page. A stack of three PRs runs bottom up: the draft at the bottom is next to merge, and the two above wait for it. Below the stack, a draft PR is being watched and two PRs are idle.](docs/images/pull-requests.png)
+
 ## What a babysit does
 
 Each pass reads the PR from GitHub and works on the first of four phases that is not done:
