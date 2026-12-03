@@ -8,6 +8,7 @@ cask "baby-sitter" do
   homepage "https://github.com/vikrrantshah/baby-sitter"
 
   depends_on formula: "gh"
+  depends_on :macos
 
   app "Baby Sitter.app"
   binary "#{appdir}/Baby Sitter.app/Contents/MacOS/baby-sitter"
