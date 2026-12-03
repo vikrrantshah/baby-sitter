@@ -29,7 +29,7 @@ Or download the DMG from the [latest release](https://github.com/vikrrantshah/ba
 
 ### Updates
 
-**Settings > App > Updates** checks GitHub for a newer release, and **Install and restart** installs it. The app menu's **Check for Updates…** does the same. Updates are opt in: turn on **Install updates automatically** to have Baby Sitter check on launch and every 6 hours, then install once no babysit is in the middle of a change. The app downloads the release DMG with `gh`, checks it against the checksum GitHub publishes, replaces its own bundle, and restarts. Running babysits stop for the restart and resume after it. A copy installed with Homebrew updates itself the same way, so `brew upgrade` leaves it alone. Updates never touch a build from source.
+**Settings > App > Updates** checks GitHub for a newer release, and **Install and restart** installs it. The app menu's **Check for Updates…** does the same. Updates are opt in: turn on **Install updates automatically** to have Baby Sitter check on launch and every 6 hours, then install once no babysit is in the middle of a change. The app downloads the release DMG with `gh`, checks it against the checksum GitHub publishes, replaces its own bundle, and restarts. Running babysits stop for the restart and resume after it. A copy installed with Homebrew updates itself the same way, and `brew upgrade` installs a release only when the app has not already installed it. Updates never touch a build from source.
 
 ### Build from source
 
