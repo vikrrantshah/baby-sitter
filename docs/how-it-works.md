@@ -1,6 +1,6 @@
 # How baby-sitter works
 
-This page is the reference for what `baby-sitter` decides on each pass and why. For installation and everyday use, see the [README](../README.md). [`design.html`](../design.html) draws the same flow.
+This page is the reference for what `baby-sitter` decides on each pass and why. To install Baby Sitter, see the [install guide](install.md). For the app's pages and settings, see the [app reference](app.md). [`design.html`](../design.html) draws the same flow.
 
 ## Each pass starts from a fresh snapshot
 
